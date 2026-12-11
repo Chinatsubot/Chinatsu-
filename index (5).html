@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chinatsu dashboard</title>
+<style>
+  :root {
+    --bg: #140e1d; --bg2: #1f1630; --card: rgba(42, 31, 54, 0.85); --line: #3b2d4d;
+    --pink: #ff69b4; --pink2: #b84cff; --text: #f5eefa; --dim: #a797bb; --good: #7dffb2; --bad: #ff8c8c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at 15% 0%, #3a1d4d 0%, transparent 45%),
+                radial-gradient(circle at 90% 10%, #2a1b4a 0%, transparent 40%), var(--bg);
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    padding: 22px 28px; border-bottom: 1px solid var(--line);
+  }
+  .brand h1 { margin: 0; font-size: 26px; background: linear-gradient(90deg, var(--pink), var(--pink2));
+              -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .brand p { margin: 2px 0 0; color: var(--dim); font-size: 13px; }
+  .live { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--good); box-shadow: 0 0 10px var(--good); }
+  .dot.stale { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
+  .hero { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; padding: 22px 28px 0; }
+  .stat {
+    background: linear-gradient(160deg, rgba(255,105,180,.18), rgba(184,76,255,.12));
+    border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px;
+  }
+  .stat .label { color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+  .stat .value { font-size: 28px; font-weight: 700; margin-top: 4px; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; padding: 16px 28px 32px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; }
+  h2 { margin: 0 0 12px; font-size: 15px; color: var(--pink); letter-spacing: .02em; }
+  .row { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .row:last-child { border-bottom: 0; }
+  .dim { color: var(--dim); }
+  .bar { height: 8px; border-radius: 6px; background: #2b2040; overflow: hidden; margin-top: 4px; }
+  .bar > span { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, var(--pink), var(--pink2)); }
+  .rar { display: grid; grid-template-columns: 56px 1fr 72px; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
+  .rar b { color: var(--pink); }
+  .boss { padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .boss:last-child { border-bottom: 0; }
+  .empty { color: var(--dim); font-size: 14px; padding: 6px 0; }
+  .err { color: var(--bad); }
+  footer { text-align: center; color: var(--dim); font-size: 12px; padding: 0 0 26px; }
+  @media (max-width: 520px) { header, .hero, main { padding-left: 14px; padding-right: 14px; } .stat .value { font-size: 22px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>Chinatsu</h1>
+    <p>live dashboard</p>
+  </div>
+  <div class="live"><span class="dot" id="dot"></span><span id="updated">loading...</span></div>
+</header>
+
+<div class="hero" id="hero"></div>
+<main id="grid"></main>
+<footer id="foot"></footer>
+
+<script>
+const STATS_URL = "stats.json";
+const RARITY_ORDER = ["GODLY", "UR", "S", "A", "B", "C", "D", "E", "F", "G"];
+
+const fmt = n => (n ?? 0).toLocaleString();
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const ago = unix => {
+  if (!unix) return "never";
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - unix));
+  if (s < 60) return s + "s ago";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+};
+const uptime = s => {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + "d " : "") + (h ? h + "h " : "") + m + "m";
+};
+const row = (label, value, cls = "") => `<div class="row"><span class="dim">${esc(label)}</span><span class="${cls}">${value}</span></div>`;
+const card = (title, body) => `<section><h2>${title}</h2>${body}</section>`;
+const stat = (label, value) => `<div class="stat"><div class="label">${label}</div><div class="value">${value}</div></div>`;
+
+function render(d) {
+  const rar = d.pool?.by_rarity || {};
+  const maxRar = Math.max(1, ...RARITY_ORDER.map(r => rar[r] || 0));
+
+  document.getElementById("hero").innerHTML = [
+    stat("Servers", fmt(d.servers)),
+    stat("Users", fmt(d.users)),
+    stat("Characters", fmt(d.pool?.total)),
+    stat("Kakera in wallets", fmt(d.economy?.kakera_in_wallets) + " 💎"),
+  ].join("");
+
+  const rarityRows = RARITY_ORDER.map(r => {
+    const n = rar[r] || 0;
+    return `<div class="rar"><b>${r}</b><div class="bar"><span style="width:${Math.max(2, n / maxRar * 100)}%"></span></div><span class="dim">${fmt(n)}</span></div>`;
+  }).join("");
+
+  const bosses = (d.bosses || []).length
+    ? d.bosses.map(b => `<div class="boss"><div>${esc(b.name)}</div><div class="dim" style="font-size:13px">${fmt(b.hp_left)} hp left</div></div>`).join("")
+    : `<div class="empty">no boss running right now</div>`;
+
+  const errors = (d.recent_errors || []).length
+    ? d.recent_errors.map(e => row(e.where, ago(e.time), "err")).join("")
+    : `<div class="empty">no errors since the bot started</div>`;
+
+  document.getElementById("grid").innerHTML = [
+    card("Status", row("Online for", uptime(d.online_seconds || 0)) + row("Latency", (d.latency_ms ?? "-") + " ms")),
+    card("Pool by rarity", rarityRows + row("Pool refreshed", ago(d.pool?.refreshed))),
+    card("Economy", row("Characters owned", fmt(d.economy?.characters_owned)) + row("Achievements claimed", fmt(d.economy?.achievements_claimed))),
+    card("Active bosses", bosses),
+    card("Running events", row("Giveaways", fmt(d.events?.giveaways)) + row("Auctions", fmt(d.events?.auctions))),
+    card("Recent errors", errors),
+  ].join("");
+
+  document.getElementById("foot").textContent = "data from stats.json, updated every minute by the bot";
+}
+
+let lastOk = 0;
+async function load() {
+  const dot = document.getElementById("dot");
+  try {
+    const r = await fetch(STATS_URL + "?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    render(d);
+    lastOk = Date.now();
+    dot.classList.remove("stale");
+    document.getElementById("updated").textContent = "updated " + ago(d.updated);
+  } catch (e) {
+    dot.classList.add("stale");
+    document.getElementById("updated").textContent = "can't reach the bot (" + e.message + ")";
+    document.getElementById("grid").innerHTML = card("Waiting", `<div class="empty">stats.json isn't there yet. it appears after the bot's first minute online.</div>`);
+  }
+}
+load();
+setInterval(load, 30 * 1000);
+</script>
+</body>
+</html>
